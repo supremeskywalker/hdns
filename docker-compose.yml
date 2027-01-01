@@ -1,13 +1,114 @@
 services:
-  hdns-api:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: hdns-api
+  init:
+    image: alpine:3.22
+    restart: "no"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    volumes:
+      - database-secret:/run/db-secret
+      - postgres-data:/var/lib/postgresql/data
+      - hdns-data:/var/lib/hdns
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        if [ ! -s /run/db-secret/password ]; then
+          head -c 48 /dev/urandom | base64 | tr -d '\n' > /run/db-secret/password.tmp
+          chmod 0444 /run/db-secret/password.tmp
+          mv /run/db-secret/password.tmp /run/db-secret/password
+        fi
+        chown 70:70 /var/lib/postgresql/data
+        chmod 0700 /var/lib/postgresql/data
+        chown 10001:10001 /var/lib/hdns
+        chmod 0700 /var/lib/hdns
+
+  postgres:
+    image: postgres:17-alpine
+    user: "70:70"
     restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
     environment:
-      HDNS_HOST: 0.0.0.0
-      HDNS_PORT: 8080
-      RUST_LOG: hdns=info,tower_http=info
+      POSTGRES_DB: hdns
+      POSTGRES_USER: hdns
+      POSTGRES_PASSWORD_FILE: /run/db-secret/password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - database-secret:/run/db-secret:ro
+    networks: [storage]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    shm_size: 128mb
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U hdns -d hdns"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    logging:
+      options: {max-size: 10m, max-file: "3"}
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HDNS_DATABASE_PASSWORD_FILE: /run/db-secret/password
+      HDNS_ENCRYPTION_KEY_FILE: /var/lib/hdns/encryption.key
+      HDNS_PUBLIC_ORIGIN: ${HDNS_PUBLIC_ORIGIN:-http://localhost:8080}
+      PGHOST: postgres
+      PGDATABASE: hdns
+      PGUSER: hdns
+      RUST_LOG: hdns=info,tower_http=warn
+    volumes:
+      - database-secret:/run/db-secret:ro
+      - hdns-data:/var/lib/hdns
+    networks: [application, storage]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      options: {max-size: 10m, max-file: "3"}
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    init: true
+    depends_on:
+      backend:
+        condition: service_healthy
     ports:
-      - "${HDNS_PORT:-8080}:8080"
+      - "127.0.0.1:${HDNS_PORT:-8080}:8080"
+    networks: [application]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  application:
+  storage:
+    internal: true
+
+volumes:
+  postgres-data:
+  database-secret:
+  hdns-data:
