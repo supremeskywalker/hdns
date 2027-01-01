@@ -16,12 +16,12 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, Utc};
 use hdns::{AppState, config::Config, security::Crypto};
 use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -59,11 +59,11 @@ struct MockAdGuard {
 }
 
 impl MockAdGuard {
-    async fn start(now: DateTime<Utc>) -> Self {
+    async fn start(now: OffsetDateTime) -> Self {
         let querylog = vec![
             json!({
                 "question": {"name": "Ads.Example.test.", "type": "A", "class": "IN"},
-                "time": (now - chrono::Duration::seconds(5)).to_rfc3339(),
+                "time": hdns::timestamp::cursor(now - time::Duration::seconds(5)),
                 "elapsedMs": "1.25",
                 "client": "192.0.2.10",
                 "reason": "FilteredBlackList",
@@ -72,7 +72,7 @@ impl MockAdGuard {
             }),
             json!({
                 "question": {"name": "safe.example.test", "type": "AAAA", "class": "IN"},
-                "time": (now - chrono::Duration::seconds(10)).to_rfc3339(),
+                "time": hdns::timestamp::cursor(now - time::Duration::seconds(10)),
                 "elapsedMs": "2.75",
                 "client": "192.0.2.10",
                 "reason": "NotFilteredNotFound",
@@ -336,7 +336,7 @@ struct TestContext {
 }
 
 async fn test_context(pool: PgPool) -> TestContext {
-    let now = sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()")
+    let now = sqlx::query_scalar::<_, OffsetDateTime>("SELECT now()")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -383,7 +383,7 @@ async fn assert_failed_sync_is_atomic(pool: &PgPool, integration_id: Uuid) {
         .await
         .unwrap();
     assert_eq!(count, 0);
-    let status: (String, Option<DateTime<Utc>>, Option<String>, String) = sqlx::query_as(
+    let status: (String, Option<OffsetDateTime>, Option<String>, String) = sqlx::query_as(
         "SELECT status,last_sync,sync_cursor,last_error FROM integrations WHERE id=$1",
     )
     .bind(integration_id)
@@ -445,7 +445,7 @@ async fn adguard_partial_and_malformed_querylogs_rollback_then_retry_cleanly(poo
         assert_eq!(response.body["error"], expected_error);
         assert_redacted(&response.body);
         assert_failed_sync_is_atomic(&pool, context.integration_id).await;
-        let last_seen: Option<DateTime<Utc>> =
+        let last_seen: Option<OffsetDateTime> =
             sqlx::query_scalar("SELECT last_seen FROM devices WHERE ip='192.0.2.10'")
                 .fetch_one(&pool)
                 .await
@@ -488,7 +488,7 @@ async fn adguard_partial_and_malformed_querylogs_rollback_then_retry_cleanly(poo
         .await
         .unwrap();
     assert_eq!(count, 2);
-    let last_seen: Option<DateTime<Utc>> =
+    let last_seen: Option<OffsetDateTime> =
         sqlx::query_scalar("SELECT last_seen FROM devices WHERE ip='192.0.2.10'")
             .fetch_one(&pool)
             .await
@@ -609,7 +609,7 @@ async fn adguard_timeout_is_bounded_sanitized_and_does_not_write_rules(pool: PgP
 
 #[sqlx::test(migrations = "./migrations")]
 async fn adguard_sync_deduplicates_and_only_confirmed_apply_changes_mock_rules(pool: PgPool) {
-    let now = sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()")
+    let now = sqlx::query_scalar::<_, OffsetDateTime>("SELECT now()")
         .fetch_one(&pool)
         .await
         .unwrap();

@@ -3,15 +3,16 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{AssertSqlSafe, Postgres, Row, Transaction, postgres::PgRow};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
     AppState,
     error::{ApiError, ApiResult},
+    timestamp,
 };
 
 const QUERY_COLUMNS: &str =
@@ -56,7 +57,7 @@ async fn read_snapshot(state: &AppState) -> ApiResult<Transaction<'static, Postg
     Ok(transaction)
 }
 
-async fn database_now(transaction: &mut Transaction<'_, Postgres>) -> ApiResult<DateTime<Utc>> {
+async fn database_now(transaction: &mut Transaction<'_, Postgres>) -> ApiResult<OffsetDateTime> {
     Ok(sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
         .fetch_one(&mut **transaction)
         .await?)
@@ -66,7 +67,7 @@ fn query_json(row: &PgRow) -> ApiResult<Value> {
     Ok(json!({
         "id": row.try_get::<i64, _>("id")?,
         "integration_id": row.try_get::<Uuid, _>("integration_id")?,
-        "occurred_at": row.try_get::<DateTime<Utc>, _>("occurred_at")?,
+        "occurred_at": timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("occurred_at")?),
         "domain": row.try_get::<String, _>("domain")?,
         "client": row.try_get::<String, _>("client")?,
         "record_type": row.try_get::<String, _>("record_type")?,
@@ -134,7 +135,7 @@ async fn analytics(
         .iter()
         .map(|row| -> ApiResult<Value> {
             Ok(json!({
-                "time": row.try_get::<DateTime<Utc>, _>("time")?,
+                "time": timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("time")?),
                 "queries": row.try_get::<i64, _>("queries")?,
                 "blocked": row.try_get::<i64, _>("blocked")?,
             }))
@@ -164,7 +165,7 @@ async fn analytics(
     let recent_statement = format!(
         "SELECT {QUERY_COLUMNS} FROM dns_queries WHERE occurred_at >= $1 AND occurred_at < $2 ORDER BY occurred_at DESC, id DESC LIMIT $3"
     );
-    let recent_rows = sqlx::query(&recent_statement)
+    let recent_rows = sqlx::query(AssertSqlSafe(recent_statement))
         .bind(start)
         .bind(end)
         .bind(20_i64)
@@ -186,7 +187,7 @@ async fn analytics(
         "top_blocked_domains": domain_counts(&blocked_rows)?,
         "recent_activity": recent_rows.iter().map(query_json).collect::<ApiResult<Vec<_>>>()?,
         "integration_count": integrations.try_get::<i64, _>("integration_count")?,
-        "last_sync": integrations.try_get::<Option<DateTime<Utc>>, _>("last_sync")?,
+        "last_sync": integrations.try_get::<Option<OffsetDateTime>, _>("last_sync")?.map(timestamp::rfc3339),
     });
     transaction.commit().await?;
     Ok(Json(result))
@@ -301,7 +302,7 @@ async fn list_queries(
     let end = database_now(&mut transaction).await?;
     let start = end - Duration::hours(filters.hours);
     let count_statement = format!("SELECT COUNT(*) FROM dns_queries {QUERY_FILTER}");
-    let total: i64 = sqlx::query_scalar(&count_statement)
+    let total: i64 = sqlx::query_scalar(AssertSqlSafe(count_statement))
         .bind(start)
         .bind(end)
         .bind(&filters.search)
@@ -313,7 +314,7 @@ async fn list_queries(
     let statement = format!(
         "SELECT {QUERY_COLUMNS} FROM dns_queries {QUERY_FILTER} ORDER BY occurred_at DESC, id DESC LIMIT $7 OFFSET $8"
     );
-    let rows = sqlx::query(&statement)
+    let rows = sqlx::query(AssertSqlSafe(statement))
         .bind(start)
         .bind(end)
         .bind(&filters.search)
@@ -337,7 +338,7 @@ async fn get_query(State(state): State<AppState>, Path(id): Path<i64>) -> ApiRes
     }
     let statement =
         format!("SELECT {QUERY_COLUMNS}, source_id, response FROM dns_queries WHERE id = $1");
-    let row = sqlx::query(&statement)
+    let row = sqlx::query(AssertSqlSafe(statement))
         .bind(id)
         .fetch_optional(&state.db)
         .await?

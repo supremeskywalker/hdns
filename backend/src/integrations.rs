@@ -9,11 +9,11 @@ use axum::{
     http::StatusCode,
     routing::{get, post, put},
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
     auth::Actor,
     error::{ApiError, ApiResult},
     providers::{self, Credentials, DnsProvider},
+    timestamp,
 };
 
 const PAGE_SIZE: usize = 500;
@@ -46,7 +47,8 @@ struct Integration {
     enabled: bool,
     status: String,
     last_error: Option<String>,
-    last_sync: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "timestamp::serialize_option")]
+    last_sync: Option<OffsetDateTime>,
 }
 
 impl Integration {
@@ -101,9 +103,9 @@ struct SyncReport {
 }
 
 async fn list(State(state): State<AppState>, _actor: Actor) -> ApiResult<Json<Vec<Integration>>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT {INTEGRATION_COLUMNS} FROM integrations ORDER BY created_at,id"
-    ))
+    )))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
@@ -180,7 +182,7 @@ async fn create(
         },
     )?;
     let mut transaction = state.db.begin().await?;
-    let row = sqlx::query(&format!("INSERT INTO integrations(name,engine,url,credentials) VALUES($1,$2,$3,$4) RETURNING {INTEGRATION_COLUMNS}"))
+    let row = sqlx::query(AssertSqlSafe(format!("INSERT INTO integrations(name,engine,url,credentials) VALUES($1,$2,$3,$4) RETURNING {INTEGRATION_COLUMNS}")))
         .bind(name).bind(engine).bind(url).bind(encrypted).fetch_one(&mut *transaction).await?;
     let integration = Integration::from_row(&row)?;
     audit_transaction(
@@ -259,7 +261,7 @@ async fn update(
     let connection_changed =
         credentials_changed || url != old.url || engine != old.engine || enabled != old.enabled;
     let source_changed = url != old.url || engine != old.engine;
-    let row = sqlx::query(&format!("UPDATE integrations SET name=$2,url=$3,engine=$4,credentials=$5,enabled=$6,status=CASE WHEN NOT $6 THEN 'disabled' WHEN $7 THEN 'pending' ELSE status END,last_error=CASE WHEN $7 THEN NULL ELSE last_error END,last_sync=CASE WHEN $8 THEN NULL ELSE last_sync END,sync_cursor=CASE WHEN $8 THEN NULL ELSE sync_cursor END WHERE id=$1 RETURNING {INTEGRATION_COLUMNS}"))
+    let row = sqlx::query(AssertSqlSafe(format!("UPDATE integrations SET name=$2,url=$3,engine=$4,credentials=$5,enabled=$6,status=CASE WHEN NOT $6 THEN 'disabled' WHEN $7 THEN 'pending' ELSE status END,last_error=CASE WHEN $7 THEN NULL ELSE last_error END,last_sync=CASE WHEN $8 THEN NULL ELSE last_sync END,sync_cursor=CASE WHEN $8 THEN NULL ELSE sync_cursor END WHERE id=$1 RETURNING {INTEGRATION_COLUMNS}")))
         .bind(id).bind(name).bind(url).bind(engine).bind(encrypted).bind(enabled).bind(connection_changed).bind(source_changed)
         .fetch_one(&mut *transaction).await?;
     let integration = Integration::from_row(&row)?;
@@ -406,7 +408,8 @@ async fn pull_queries(
     id: Uuid,
 ) -> ApiResult<SyncReport> {
     let provider = make_provider(state, row)?;
-    let cutoff = Utc::now() - chrono::Duration::days(i64::from(retention_days(transaction).await?));
+    let cutoff = OffsetDateTime::now_utc()
+        - time::Duration::days(i64::from(retention_days(transaction).await?));
     let mut cursor: Option<String> = row.try_get("sync_cursor")?;
     let mut report = SyncReport {
         integration_id: id,
@@ -423,10 +426,9 @@ async fn pull_queries(
         let mut considered = 0_usize;
         let mut previous_time = cursor
             .as_deref()
-            .map(DateTime::parse_from_rfc3339)
+            .map(timestamp::parse)
             .transpose()
-            .map_err(|_| ApiError::internal())?
-            .map(|value| value.with_timezone(&Utc));
+            .map_err(|_| ApiError::internal())?;
         for record in &page.records {
             if previous_time.is_some_and(|time| record.occurred_at > time) {
                 return Err(ApiError::bad_request(
@@ -459,12 +461,11 @@ async fn pull_queries(
         let next = page
             .next_cursor
             .ok_or_else(|| ApiError::bad_request("DNS engine omitted the query log cursor"))?;
-        let next_time = DateTime::parse_from_rfc3339(&next).map_err(|_| {
+        let next_time = timestamp::parse(&next).map_err(|_| {
             ApiError::bad_request("DNS engine returned an invalid query log cursor")
         })?;
         if let Some(previous) = cursor.as_deref() {
-            let previous =
-                DateTime::parse_from_rfc3339(previous).map_err(|_| ApiError::internal())?;
+            let previous = timestamp::parse(previous).map_err(|_| ApiError::internal())?;
             if next_time >= previous {
                 return Err(ApiError::bad_request(
                     "DNS engine query log cursor did not advance",

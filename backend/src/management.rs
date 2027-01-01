@@ -6,10 +6,10 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{AssertSqlSafe, Postgres, Row, Transaction, postgres::PgRow};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -153,8 +153,8 @@ fn device_json(row: &PgRow) -> ApiResult<Value> {
         "name": row.try_get::<String, _>("name")?,
         "ip": row.try_get::<String, _>("ip")?,
         "policy_id": row.try_get::<Option<Uuid>, _>("policy_id")?,
-        "last_seen": row.try_get::<Option<DateTime<Utc>>, _>("last_seen")?,
-        "created_at": row.try_get::<DateTime<Utc>, _>("created_at")?,
+        "last_seen": row.try_get::<Option<OffsetDateTime>, _>("last_seen")?.map(crate::timestamp::rfc3339),
+        "created_at": crate::timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("created_at")?),
         "queries": row.try_get::<i64, _>("queries")?,
         "blocked": row.try_get::<i64, _>("blocked")?,
     }))
@@ -216,7 +216,7 @@ async fn create_device(
     let statement = format!(
         "INSERT INTO devices (name, ip, policy_id) VALUES ($1, $2, $3) RETURNING {DEVICE_COLUMNS}"
     );
-    let row = sqlx::query(&statement)
+    let row = sqlx::query(AssertSqlSafe(statement))
         .bind(input.name)
         .bind(input.ip)
         .bind(input.policy_id)
@@ -246,7 +246,7 @@ async fn update_device(
     let statement = format!(
         "UPDATE devices SET name = $2, ip = $3, policy_id = $4 WHERE id = $1 RETURNING {DEVICE_COLUMNS}"
     );
-    let row = sqlx::query(&statement)
+    let row = sqlx::query(AssertSqlSafe(statement))
         .bind(id)
         .bind(input.name)
         .bind(input.ip)
@@ -296,7 +296,7 @@ fn policy_json(row: &PgRow) -> ApiResult<Value> {
         "description": row.try_get::<String, _>("description")?,
         "categories": row.try_get::<Vec<String>, _>("categories")?,
         "rules": row.try_get::<Vec<String>, _>("rules")?,
-        "created_at": row.try_get::<DateTime<Utc>, _>("created_at")?,
+        "created_at": crate::timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("created_at")?),
         "device_count": row.try_get::<i64, _>("device_count")?,
         "activation": "draft",
         "activation_note": "Draft configuration and device assignments only; no automatic or per-device enforcement. Explicit integration apply is required for supported hostname rules. Category filtering is not supported.",
@@ -309,7 +309,7 @@ const POLICY_COLUMNS: &str = "policies.id, policies.name, policies.description, 
 async fn list_policies(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let statement =
         format!("SELECT {POLICY_COLUMNS} FROM policies ORDER BY created_at DESC, id DESC LIMIT $1");
-    let rows = sqlx::query(&statement)
+    let rows = sqlx::query(AssertSqlSafe(statement))
         .bind(LIST_LIMIT)
         .fetch_all(&state.db)
         .await?;
@@ -392,7 +392,7 @@ async fn create_policy(
     let statement = format!(
         "INSERT INTO policies (name, description, categories, rules) VALUES ($1, $2, $3, $4) RETURNING {POLICY_COLUMNS}"
     );
-    let row = sqlx::query(&statement)
+    let row = sqlx::query(AssertSqlSafe(statement))
         .bind(input.name)
         .bind(input.description)
         .bind(input.categories)
@@ -423,7 +423,7 @@ async fn update_policy(
     let statement = format!(
         "UPDATE policies SET name = $2, description = $3, categories = $4, rules = $5 WHERE id = $1 RETURNING {POLICY_COLUMNS}"
     );
-    let row = sqlx::query(&statement)
+    let row = sqlx::query(AssertSqlSafe(statement))
         .bind(id)
         .bind(input.name)
         .bind(input.description)
@@ -480,7 +480,7 @@ fn filtering_json(row: &PgRow) -> ApiResult<Value> {
         "id": row.try_get::<Uuid, _>("id")?,
         "domain": row.try_get::<String, _>("domain")?,
         "kind": row.try_get::<String, _>("kind")?,
-        "created_at": row.try_get::<DateTime<Utc>, _>("created_at")?,
+        "created_at": crate::timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("created_at")?),
     }))
 }
 
@@ -683,7 +683,7 @@ async fn list_audit(
                 "actor_id": row.try_get::<Option<Uuid>, _>("actor_id")?,
                 "action": row.try_get::<String, _>("action")?,
                 "entity": row.try_get::<String, _>("entity")?,
-                "created_at": row.try_get::<DateTime<Utc>, _>("created_at")?,
+                "created_at": crate::timestamp::rfc3339(row.try_get::<OffsetDateTime, _>("created_at")?),
             }))
         })
         .collect::<ApiResult<Vec<_>>>()?;

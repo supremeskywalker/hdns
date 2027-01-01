@@ -1,13 +1,14 @@
 use std::{collections::BTreeSet, net::IpAddr};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 
 use crate::error::{ApiError, ApiResult};
+use crate::timestamp;
 
 pub const MANAGED_BEGIN: &str = "! BEGIN HDNS MANAGED RULES";
 pub const MANAGED_END: &str = "! END HDNS MANAGED RULES";
@@ -58,7 +59,7 @@ pub struct ProviderStatus {
 
 pub struct QueryRecord {
     pub source_id: String,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: OffsetDateTime,
     pub domain: String,
     pub client: String,
     pub record_type: String,
@@ -277,7 +278,7 @@ impl DnsProvider for AdGuardHome {
     async fn querylog(&self, older_than: Option<&str>, limit: usize) -> ApiResult<QueryPage> {
         let mut query = vec![("limit", limit.clamp(1, 500).to_string())];
         if let Some(cursor) = older_than {
-            DateTime::parse_from_rfc3339(cursor)
+            timestamp::parse(cursor)
                 .map_err(|_| ApiError::bad_request("Invalid query log cursor"))?;
             query.push(("older_than", cursor.to_owned()));
         }
@@ -325,12 +326,14 @@ fn parse_querylog(response: QueryLogResponse) -> ApiResult<QueryPage> {
         .collect::<ApiResult<Vec<_>>>()?;
     let next_cursor = match response.oldest.filter(|cursor| !cursor.is_empty()) {
         Some(cursor) => {
-            DateTime::parse_from_rfc3339(&cursor).map_err(|_| {
+            timestamp::parse(&cursor).map_err(|_| {
                 ApiError::bad_request("DNS engine returned an invalid query log cursor")
             })?;
             Some(cursor)
         }
-        None => records.last().map(|record| record.occurred_at.to_rfc3339()),
+        None => records
+            .last()
+            .map(|record| timestamp::cursor(record.occurred_at)),
     };
     Ok(QueryPage {
         records,
@@ -340,14 +343,13 @@ fn parse_querylog(response: QueryLogResponse) -> ApiResult<QueryPage> {
 
 fn parse_query(value: Value) -> ApiResult<QueryRecord> {
     let invalid = || ApiError::bad_request("DNS engine returned a malformed query log record");
-    let occurred_at = DateTime::parse_from_rfc3339(
+    let occurred_at = timestamp::parse(
         value
             .get("time")
             .and_then(Value::as_str)
             .ok_or_else(invalid)?,
     )
-    .map_err(|_| invalid())?
-    .with_timezone(&Utc);
+    .map_err(|_| invalid())?;
     let question = value.get("question").ok_or_else(invalid)?;
     let name = question
         .get("name")
@@ -393,7 +395,7 @@ fn parse_query(value: Value) -> ApiResult<QueryRecord> {
             | "FilteredBlockedService"
     );
     let identity = json!([
-        occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        timestamp::identity(occurred_at),
         domain,
         client,
         record_type,
@@ -550,6 +552,10 @@ mod tests {
         duplicate["client_info"] = json!({"name":"a later display name"});
         let second = parse_query(duplicate).unwrap();
         assert_eq!(first.source_id, second.source_id);
+        assert_eq!(
+            first.source_id,
+            "d6690d8da4e610d267f6b032da72dfb1b24662f49bfa30e4bcc65c7a7463cab8"
+        );
         assert_eq!(first.source_id.len(), 64);
         assert_eq!(first.domain, "example.com");
         assert_eq!(first.elapsed_ms, 1.25);
