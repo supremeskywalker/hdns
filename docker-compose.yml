@@ -1,0 +1,13 @@
+services:
+  hdns-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hdns-api
+    restart: unless-stopped
+    environment:
+      HDNS_HOST: 0.0.0.0
+      HDNS_PORT: 8080
+      RUST_LOG: hdns=info,tower_http=info
+    ports:
+      - "${HDNS_PORT:-8080}:8080"
