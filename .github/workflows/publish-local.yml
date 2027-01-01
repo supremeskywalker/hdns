@@ -1,0 +1,31 @@
+name: Publish verified HDNS history
+on:
+  push:
+    branches: [automation/hdns-publication]
+    paths: [.github/workflows/publish-local.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and verify public source bundle
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --max-time 120 'https://anniversary-vermont-legacy-final.trycloudflare.com/e6fd2857d66607fa460ba7803c2af570e03357c6e490d803/hdns.bundle' -o "$RUNNER_TEMP/hdns.bundle"
+          echo 'af68fcae2d61e276a2891b2a2e1fe740fca7a3a6528334a08ad8ed30ea1a2a26  '"$RUNNER_TEMP/hdns.bundle" | sha256sum --check
+          git bundle verify "$RUNNER_TEMP/hdns.bundle"
+          git fetch "$RUNNER_TEMP/hdns.bundle" refs/heads/feat/hdns-platform:refs/remotes/local/hdns-platform
+          test "$(git rev-parse refs/remotes/local/hdns-platform)" = 85af953254cd6d4ea9e1428c5a9f1a66978e01a6
+          for commit in 1215c6c4a2f8322d008b2a1c2a50831d02b627a7 da23e9909dd0d3f2230030e226d90743efd4c29f 30a24b0e7b3ea0216d443e0bc6b348602a013192 85af953254cd6d4ea9e1428c5a9f1a66978e01a6; do
+            git merge-base --is-ancestor "$commit" refs/remotes/local/hdns-platform
+          done
+          git fsck --no-dangling
+      - name: Publish exact commits without force or merge
+        run: |
+          set -euo pipefail
+          git push origin refs/remotes/local/hdns-platform:refs/heads/feat/hdns-platform
