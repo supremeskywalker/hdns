@@ -156,7 +156,8 @@ async function provision() {
   const archivePath = path.join(workspace, name)
   await writeFile(archivePath, archive, { mode: 0o600, flag: 'wx' })
   const member = `AdGuardHome/AdGuardHome${process.platform === 'win32' ? '.exe' : ''}`
-  await run('tar', ['-xf', archivePath, '-C', workspace, member])
+  const archiveMember = process.platform === 'linux' ? `./${member}` : member
+  await run('tar', ['-xf', archivePath, '-C', workspace, archiveMember])
   const binary = path.join(workspace, member)
   if (process.platform !== 'win32') await chmod(binary, 0o700)
   const reportedVersion = await run(binary, ['--version'], { capture: true })
