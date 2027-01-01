@@ -15,6 +15,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/supremeskywalker/hdns/actions/jobs/164712325466/logs > "$RUNNER_TEMP/backend.log"
-          sed -n '/Run node scripts\/adguard-live.mjs/,/Post job cleanup/p' "$RUNNER_TEMP/backend.log" | head -100
-          grep 'FAIL:' "$RUNNER_TEMP/backend.log" | head -5 | sed 's/^/::error::/'
+          gh api --allow-escape-sequences repos/supremeskywalker/hdns/actions/jobs/164712325466/logs > "$RUNNER_TEMP/backend.log"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          text = Path(os.environ['RUNNER_TEMP'], 'backend.log').read_text(encoding='utf-8-sig')
+          text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
+          lines = text.splitlines()
+          for index, line in enumerate(lines):
+              if 'FAIL:' in line:
+                  print('\n'.join(lines[max(0,index-15):index+3]))
+          PY
