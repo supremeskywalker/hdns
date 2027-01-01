@@ -16,6 +16,8 @@ docker compose up -d --build
 
 По умолчанию приложение доступно **только на localhost**. PostgreSQL, API и административный интерфейс DNS engine не публикуются наружу. HDNS не меняет DNS-настройки компьютера или сети.
 
+Финальная сборка с SQLx 0.9.1 прошла чистый запуск в изолированном Linux Docker Compose, проверку API и сохранности данных после перезапуска. Backend: 54 теста; frontend: 38; отдельный настоящий AdGuard Home: 1. RustSec: 0 vulnerabilities / 0 warnings без исключений. **RC пока не объявлен:** hosted GitHub Actions ещё не запускался, публикация полной локальной ветки не завершена. Подтверждения и ограничения — в [отчете валидации](docs/validation.md).
+
 ## Что работает
 
 - **Dashboard:** общее число DNS-запросов, разрешения, блокировки, процент блокировок, динамика, топ доменов/клиентов и последние события.
@@ -72,7 +74,13 @@ cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-Database integration tests требуют `DATABASE_URL` тестового пользователя с правом создавать изолированные тестовые базы. Тесты не обращаются к вашей реальной DNS-инфраструктуре: AdGuard API поднимается как локальный mock.
+Database integration tests требуют `DATABASE_URL` тестового пользователя с правом создавать изолированные тестовые базы. Основной набор использует локальные mock-серверы AdGuard. Отдельный opt-in тест запускается из корня репозитория против настоящего изолированного AdGuard Home:
+
+```bash
+node scripts/adguard-live.mjs
+```
+
+Скрипт сам скачивает проверенный по SHA256 официальный AdGuard Home v1.0.3, создает временные credentials вне репозитория, использует только loopback и синтетический DNS upstream, запускает тест и очищает свои процессы. Реальная DNS-инфраструктура не изменяется. Поддерживаются Linux / Windows x64 и arm64; для разработки нужны Node.js 24, Rust, `tar` и тестовый PostgreSQL. Обычный Docker-запуск приложения этих инструментов на хосте не требует.
 
 ```bash
 cd frontend
@@ -83,7 +91,7 @@ npm test
 npm run build
 ```
 
-GitHub Actions проверяет backend, frontend и сборку/запуск Compose в изолированном Linux runner. Фактически выполненные проверки и ограничения конкретного окружения записаны в [отчете валидации](docs/validation.md).
+Workflow GitHub Actions настроен на backend tests/Clippy/release build, настоящий изолированный AdGuard, полный RustSec audit без исключений, frontend tests/lint/build/npm audit и Compose smoke с перезапуском. Наличие workflow не означает успешный запуск hosted CI: фактические результаты и ограничения записаны в [отчете валидации](docs/validation.md).
 
 ## Ограничения этой версии
 
@@ -97,7 +105,7 @@ GitHub Actions проверяет backend, frontend и сборку/запуск
 
 ## Документация
 
-[Архитектура](docs/architecture.md) · [API](docs/api.md) · [Безопасность](docs/security.md) · [Валидация](docs/validation.md)
+[Docker deployment](docs/deployment.md) · [Подключение AdGuard Home](docs/adguard-home.md) · [Архитектура](docs/architecture.md) · [API](docs/api.md) · [Безопасность](docs/security.md) · [Аудит зависимостей](docs/dependency-audit.md) · [Валидация](docs/validation.md)
 
 ## Лицензия
 
