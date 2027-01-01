@@ -1,0 +1,20 @@
+name: Diagnose failed HDNS fixture
+on:
+  push:
+    branches: [automation/hdns-publication]
+    paths: [.github/workflows/diagnose-ci.yml]
+permissions:
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Extract only failed fixture step from existing job logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/supremeskywalker/hdns/actions/jobs/164712325466/logs > "$RUNNER_TEMP/backend.log"
+          sed -n '/Run node scripts\/adguard-live.mjs/,/Post job cleanup/p' "$RUNNER_TEMP/backend.log" | head -100
+          grep 'FAIL:' "$RUNNER_TEMP/backend.log" | head -5 | sed 's/^/::error::/'
