@@ -1,70 +1,112 @@
-# Hdns
+# HDNS
 
-**Hdns** is a self-hosted DNS management and analytics platform.
+Самостоятельная self-hosted платформа управления DNS-инфраструктурой и аналитики. Rust / Axum API, React / TypeScript интерфейс и PostgreSQL. Первый поддерживаемый DNS engine — **AdGuard Home**, подключаемый через серверный адаптер. HDNS не является DNS resolver и не требует запуска нового экземпляра AdGuard Home.
 
-The project is being built as an independent control plane for DNS engines. The first integration target is AdGuard Home, accessed through its API; Hdns does not embed or fork the DNS engine.
+## Запуск одной командой
 
-## Project status
-
-Early development. The current milestone establishes the Rust API service and local Docker workflow.
-
-## Architecture
-
-- **Backend:** Rust, Axum, Tokio
-- **Frontend:** React + TypeScript (planned)
-- **DNS engine:** AdGuard Home API adapter (planned)
-- **Deployment:** Docker Compose
-- **Database:** PostgreSQL (planned; not required for the initial API bootstrap)
-
-## Repository layout
-
-```text
-backend/       Rust API service
-docs/          Architecture and development notes
-docker-compose.yml
-```
-
-## Quick start
-
-Requirements: Rust stable toolchain.
+На компьютере с работающим Docker Engine и Docker Compose:
 
 ```bash
-cd backend
-cargo run
+docker compose up -d --build
 ```
 
-The API listens on `0.0.0.0:8080` by default.
+Откройте **http://localhost:8080**. В браузере создайте первого администратора, затем в **Integrations** добавьте адрес и учетные данные существующего AdGuard Home. Нажмите **Test connection**, затем **Sync data**. Дальше HDNS автоматически импортирует журнал DNS-запросов. Никакие Rust, Node.js, PostgreSQL, миграции или конфигурационные файлы вручную не требуются.
 
-- `GET /api/v1/health` — service health
-- `GET /api/v1/version` — service version
+`.env` не обязателен. Пароль базы и ключ шифрования генерируются автоматически и сохраняются в отдельных persistent volumes. Миграции выполняются до запуска API. Перезапуск не сбрасывает данные и секреты.
 
-Configuration is provided through environment variables:
+По умолчанию приложение доступно **только на localhost**. PostgreSQL, API и административный интерфейс DNS engine не публикуются наружу. HDNS не меняет DNS-настройки компьютера или сети.
 
-| Variable | Default | Description |
+Финальная сборка с SQLx 0.9.1 прошла чистый запуск в изолированном Linux Docker Compose, проверку API и сохранности данных после перезапуска. Backend: 54 теста; frontend: 38; отдельный настоящий AdGuard Home: 1. RustSec: 0 vulnerabilities / 0 warnings без исключений. **RC пока не объявлен:** hosted GitHub Actions ещё не запускался, публикация полной локальной ветки не завершена. Подтверждения и ограничения — в [отчете валидации](docs/validation.md).
+
+## Что работает
+
+- **Dashboard:** общее число DNS-запросов, разрешения, блокировки, процент блокировок, динамика, топ доменов/клиентов и последние события.
+- **DNS Analytics:** статистика за 24 часа / 7 / 30 дней, группировка по часам, дням и неделям, домены и устройства. Источник — реальные импортированные записи PostgreSQL, без демонстрационной аналитики.
+- **Query Log:** поиск, статус, тип записи, клиент, период, пагинация и детальный ответ DNS engine.
+- **Devices:** создание, редактирование и удаление устройств, IP, счетчики, последняя активность, назначение политики.
+- **Filtering:** allowlist / blocklist, нормализация и проверка доменов, поиск, удаление и явная публикация в DNS engine.
+- **Policies:** пользовательские правила доменов и allow-исключения, привязка к IP устройств. Категории без реального источника данных не имитируются.
+- **Integrations:** добавление/редактирование/удаление AdGuard Home, проверка связи, состояние, ошибки, ручной и фоновый импорт, дедупликация и ограниченная постраничная загрузка истории.
+- **Settings:** период хранения, интервал синхронизации, смена пароля с отзывом сессий, версия и audit log.
+- Светлая/темная тема, адаптивная навигация, формы, подтверждения опасных действий, уведомления, loading / empty / error states.
+
+## Подключение AdGuard Home
+
+Укажите базовый URL административного HTTP API, например `http://192.168.1.2:3000`. Если AdGuard находится на том же Docker-хосте, используйте `http://host.docker.internal:3000`; `localhost` внутри backend-контейнера обозначает сам контейнер, а не хост. API должен быть доступен backend-контейнеру, а query log должен быть включен в AdGuard Home.
+
+Все обращения выполняет HDNS backend. Браузер не получает сохраненные credentials и не обращается к AdGuard напрямую. Пароли интеграций хранятся в PostgreSQL в зашифрованном виде; ключ находится в volume `hdns-data`, отдельно от базы.
+
+**Импорт не меняет настройки DNS.** Filtering и Policies сначала сохраняют желаемую конфигурацию в HDNS. Для изменения живого DNS engine требуется отдельная кнопка **Apply configuration** в интеграции и явное подтверждение. Публикуется только маркированный HDNS-раздел пользовательских правил; существующие сторонние правила сохраняются. Автоматического изменения реальной инфраструктуры нет.
+
+## Конфигурация и безопасность
+
+| Переменная Compose | По умолчанию | Назначение |
 |---|---|---|
-| `HDNS_HOST` | `0.0.0.0` | Bind address |
-| `HDNS_PORT` | `8080` | HTTP port |
-| `RUST_LOG` | `hdns=info,tower_http=info` | Log filter |
+| `HDNS_PORT` | `8080` | Порт localhost для интерфейса |
+| `HDNS_PUBLIC_ORIGIN` | `http://localhost:8080` | Точный origin браузера для проверки запросов |
 
-## Docker
+При изменении порта измените и origin. Для удаленного доступа нужен доверенный TLS reverse proxy и HTTPS origin; не публикуйте первоначальную настройку в интернет. Подробности — в [модели безопасности](docs/security.md).
 
-```bash
-docker compose up --build
-```
+- Пароли администратора: Argon2id. Сессии: HttpOnly / SameSite=Strict cookies, 12 часов, только hash токена в БД.
+- Все административные операции защищены сессией. Запись требует специальный CSRF header; cross-origin запросы ограничены. Открытого CORS нет.
+- SQLx использует параметризованные запросы. Валидация дополняется связями, индексами и ограничениями PostgreSQL.
+- Контейнеры приложения работают без root, с read-only файловой системой и сброшенными capabilities. Начальная подготовка томов выполняется отдельным короткоживущим offline initializer.
 
-Then open `http://localhost:8080/api/v1/health`.
+## Данные и резервное копирование
 
-## Development
+| Volume | Содержимое |
+|---|---|
+| `postgres-data` | PostgreSQL, учетные записи, конфигурация и DNS-наблюдения |
+| `database-secret` | Автоматически созданный пароль базы |
+| `hdns-data` | Ключ шифрования credentials интеграций |
+
+Резервируйте **все три** совместно: PostgreSQL через согласованный dump и оба секретных тома в защищенном хранилище. Не удаляйте ключ шифрования. Не выполняйте `docker compose down --volumes`, если хотите сохранить установку. Обычный `docker compose down` сохраняет persistent volumes.
+
+## Проверки и разработка
+
+Docker — основной пользовательский способ запуска. Для разработки с установленными инструментами и отдельной тестовой PostgreSQL:
 
 ```bash
 cd backend
 cargo fmt --check
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the initial architecture decisions.
+Database integration tests требуют `DATABASE_URL` тестового пользователя с правом создавать изолированные тестовые базы. Основной набор использует локальные mock-серверы AdGuard. Отдельный opt-in тест запускается из корня репозитория против настоящего изолированного AdGuard Home:
 
-## License
+```bash
+node scripts/adguard-live.mjs
+```
 
-Hdns source code is licensed under the MIT License. Third-party components retain their respective licenses. AdGuard Home is a separate project and is not included in this repository.
+Скрипт сам скачивает проверенный по SHA256 официальный AdGuard Home v1.0.3, создает временные credentials вне репозитория, использует только loopback и синтетический DNS upstream, запускает тест и очищает свои процессы. Реальная DNS-инфраструктура не изменяется. Поддерживаются Linux / Windows x64 и arm64; для разработки нужны Node.js 24, Rust, `tar` и тестовый PostgreSQL. Обычный Docker-запуск приложения этих инструментов на хосте не требует.
+
+```bash
+cd frontend
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+Workflow GitHub Actions настроен на backend tests/Clippy/release build, настоящий изолированный AdGuard, полный RustSec audit без исключений, frontend tests/lint/build/npm audit и Compose smoke с перезапуском. Наличие workflow не означает успешный запуск hosted CI: фактические результаты и ограничения записаны в [отчете валидации](docs/validation.md).
+
+## Ограничения этой версии
+
+- Поддерживается один тип DNS engine: AdGuard Home. Слой адаптеров выделен для добавления других engines.
+- Есть один первоначальный администратор; MFA, SSO, приглашения пользователей и granular RBAC пока не реализованы.
+- Категории доменов требуют курируемых списков, которых в поставке нет. Непустые категории отклоняются; пользовательские доменные политики работают.
+- HDNS не восстанавливает историю, уже удаленную из query log AdGuard Home. Импорт ограничен по размеру за проход и продолжает backfill последующими проходами.
+- Фильтрация по IP не различает устройства за одним NAT. Если защита или фильтрация клиента отключена upstream, HDNS не включает ее молча.
+- Удаление интеграции удаляет ее локальную историю, но не удаляет ранее опубликованные правила на удаленном engine. Сначала опубликуйте пустую конфигурацию, если хотите убрать HDNS-раздел.
+- Распределенная HA-синхронизация, внешние category feeds и онлайн-ротация ключей не входят в эту версию.
+
+## Документация
+
+[Docker deployment](docs/deployment.md) · [Подключение AdGuard Home](docs/adguard-home.md) · [Архитектура](docs/architecture.md) · [API](docs/api.md) · [Безопасность](docs/security.md) · [Аудит зависимостей](docs/dependency-audit.md) · [Валидация](docs/validation.md)
+
+## Лицензия
+
+MIT. AdGuard Home — отдельный проект со своей лицензией, не включенный в поставку HDNS.
